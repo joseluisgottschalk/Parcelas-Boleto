@@ -25,7 +25,10 @@
   button.danger{background:var(--bad);border-color:var(--bad)}
   button:disabled{opacity:.5;cursor:default}
   button:hover:not(:disabled){filter:brightness(.95)}
-  #base{width:300px}
+  #base{width:210px;font-size:12px;color:var(--muted)}
+  .hl{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center}
+  #qPort{max-width:230px}
+  .atual{font-size:11px;opacity:.75;font-weight:500}
   main{padding:20px 24px;max-width:1400px;margin:0 auto}
   .status{font-size:12px;color:var(--muted);margin-bottom:12px}
   .status.err{color:var(--bad)}
@@ -87,8 +90,12 @@
     <div class="sub">Notas fiscais, parcelas e dias de prazo (vencimento − emissão). Parcelas acima de 90 dias em destaque.</div>
   </div>
   <div class="src">
-    <input id="base" placeholder="Endereço do n8n (webhooks)">
-    <button id="btnLoad">Atualizar</button>
+    <label class="hl">Portador
+      <select id="qPort"><option value="">Todos</option></select></label>
+    <label class="hl">Emissão de <input type="date" id="qIni"></label>
+    <label class="hl">até <input type="date" id="qFim"></label>
+    <button id="btnLoad">Buscar</button>
+    <input id="base" placeholder="Endereço do n8n (webhooks)" title="Endereço dos webhooks do n8n">
     <button class="sec" id="btnFile">Importar arquivo</button>
     <input type="file" id="file" accept=".xlsx,.xls,.csv,.json" hidden>
   </div>
@@ -116,15 +123,13 @@
     <div class="actions">
       <button id="btnGravar">Gravar portadores no sistema</button>
       <button class="sec" id="btnLimpar">Limpar atribuições</button>
-      <span class="hint">Digite o portador (3 caracteres) na coluna da nota para todas as parcelas, ou em cada parcela. Só parcelas com portador atual "bol" são alteradas.</span>
+      <span class="hint">Digite o portador (3 caracteres) na coluna da nota para todas as parcelas, ou em cada parcela. Cada parcela mostra o portador atual; só é alterada se no banco ela ainda estiver com esse mesmo portador.</span>
     </div>
   </div>
 
   <div class="panel">
     <div class="filters">
       <input id="fBusca" placeholder="Buscar cliente ou nº da nota" style="width:240px">
-      <label>Emissão de <input type="date" id="fIni"></label>
-      <label>até <input type="date" id="fFim"></label>
       <label><input type="checkbox" id="f90"> Só com parcela &gt; 90 dias</label>
       <label><input type="checkbox" id="fPort"> Só com portador atribuído</label>
       <button id="btnXlsx">Exportar Excel (todas as parcelas)</button>
@@ -141,7 +146,7 @@
           <th data-k="valor" class="r">Valor total</th>
           <th data-k="maxDias" class="r">Maior prazo</th>
           <th>Portador da nota</th>
-          <th>Parcelas (vencimento · dias · valor · portador)</th>
+          <th>Parcelas (vencimento · dias · valor · portador atual → novo)</th>
         </tr></thead>
         <tbody id="tbody"></tbody>
       </table>
@@ -255,14 +260,10 @@ const notaPort = n => { const v = n.parcelas.map(portDe); return v.every(x=>x===
 // ---------- filtros ----------
 function filtered(){
   const q = $("fBusca").value.trim().toLowerCase();
-  const ini = $("fIni").value ? toDate($("fIni").value) : null;
-  const fim = $("fFim").value ? toDate($("fFim").value) : null;
   const so90 = $("f90").checked, soPort = $("fPort").checked;
   return notas.filter(n=>{
     if(so90 && !n.has90) return false;
     if(soPort && !n.parcelas.some(portDe)) return false;
-    if(ini && (!n.emissao || n.emissao < ini)) return false;
-    if(fim && (!n.emissao || n.emissao > fim)) return false;
     if(q && !(n.cliente.toLowerCase().includes(q) || n.nf.toLowerCase().includes(q))) return false;
     return true;
   });
@@ -331,7 +332,8 @@ function render(){
       <td><div class="chips">${n.parcelas.map(p=>{ const v = portDe(p); return `
         <div class="chip ${cls(p.dias)} ${v?"sel":""}" title="${esc(p.compl)}">
           <div><b>${p.seq}/${p.tot}</b> · ${fmtD(p.venc)} · <b>${p.dias??"—"} d</b>
-          <small>${brl(p.valor)}${p.compl?" · "+esc(p.compl):""}</small></div>
+          <small>${brl(p.valor)}${p.compl?" · "+esc(p.compl):""}</small>
+          <small class="atual">atual: ${esc(p.portAtual||"—")}</small></div>
           <input class="port ${portClass(v)}" data-id="${esc(p.id||"")}" maxlength="3" list="dlPort" value="${esc(v)}" placeholder="—" title="${esc(portTitle(v))}" ${p.id?"":"disabled"}>
         </div>`;}).join("")}</div></td>
     </tr>`;}).join("") : `<tr><td colspan="8" class="empty">Nenhuma nota encontrada.</td></tr>`;
@@ -375,7 +377,7 @@ function renderResumo(){
     }).join("")}</tbody></table>${inval?`<div class="hint" style="color:var(--bad);margin-top:6px">Corrija os portadores inválidos antes de gravar.</div>`:""}`;
   $("btnGravar").disabled = inval>0; $("btnLimpar").disabled = false;
 }
-function setPort(p, v){ if(!p.id) return; if(v) atrib[p.id] = v; else delete atrib[p.id]; }
+function setPort(p, v){ if(!p.id) return; if(v && v!==String(p.portAtual||"").toUpperCase()) atrib[p.id] = v; else delete atrib[p.id]; }
 
 $("tbody").addEventListener("input", e=>{
   const t = e.target; if(!t.classList.contains("port")) return;
@@ -460,11 +462,11 @@ $("btnGravar").onclick = ()=>{
   const g = gruposPorPortador();
   const linhas = [...g.entries()].map(([k,ps])=>`<li><b>${esc(k)}</b>${portadores.get(k)?" – "+esc(portadores.get(k)):""}: ${ps.length} parcela(s), ${brl(ps.reduce((s,p)=>s+p.valor,0))}</li>`).join("");
   modal("Gravar portadores no sistema",
-    `<p>O campo <b>Cd_portador</b> da GFLANCAM será alterado nestas parcelas:</p><ul>${linhas}</ul><p class="hint">Só são alteradas parcelas que ainda estão com portador "bol". Depois de gravar, elas saem desta lista e o PDF de cada portador é baixado automaticamente.</p>`,
+    `<p>O campo <b>Cd_portador</b> da GFLANCAM será alterado nestas parcelas:</p><ul>${linhas}</ul><p class="hint">Só são alteradas parcelas que no banco ainda estão com o portador atual mostrado aqui. Depois de gravar, a lista é recarregada e o PDF de cada portador é baixado automaticamente.</p>`,
     gravar);
 };
 async function gravar(){
-  const itens = rows.filter(p=>p.id && portDe(p)).map(p=>({cd_lancamento:p.id, portador:portDe(p)}));
+  const itens = rows.filter(p=>p.id && portDe(p)).map(p=>({cd_lancamento:p.id, portador:portDe(p), portador_atual:String(p.portAtual||"").toUpperCase()}));
   if(!itens.length) return;
   $("btnGravar").disabled = true; setStatus("Gravando portadores no sistema…");
   try{
@@ -482,7 +484,7 @@ async function gravar(){
     saveAtrib();
     const ign = (j.ignoradas||[]).length;
     await carregar(true);
-    setStatus(`${okIds.size} parcela(s) gravada(s) no sistema${ign?` · ${ign} não alterada(s) (o portador atual não era "bol" ou o lançamento não existe)`:""}.`, ign>0);
+    setStatus(`${okIds.size} parcela(s) gravada(s) no sistema${ign?` · ${ign} não alterada(s) (o portador no banco mudou desde a busca ou o lançamento não existe)`:""}.`, ign>0);
   }catch(e){
     setStatus("Não foi possível gravar: "+e.message, true);
     renderResumo();
@@ -514,19 +516,44 @@ async function carregarPortadores(){
     const d = await getJson(`${base()}/${EP_PORTADORES}`);
     portadores = new Map(d.map(x=>[String(pick(x,"Cd_portador")||"").trim().toUpperCase(), String(pick(x,"Nome")||"").trim()]).filter(x=>x[0]));
     $("dlPort").innerHTML = [...portadores].map(([k,n])=>`<option value="${esc(k)}">${esc(n)}</option>`).join("");
+    const sel = $("qPort").value || load("parcelas_qport") || "";
+    $("qPort").innerHTML = `<option value="">Todos</option>` + [...portadores].map(([k,n])=>`<option value="${esc(k)}">${esc(k)}${n?" – "+esc(n):""}</option>`).join("");
+    if(sel && !portadores.has(sel)) $("qPort").insertAdjacentHTML("beforeend", `<option value="${esc(sel)}">${esc(sel)}</option>`);
+    $("qPort").value = sel;
   }catch(e){ portadores = new Map(); }
+}
+const LIMITE_LINHAS = 20000;
+const isoLocal = d => new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
+function filtroBanco(){
+  const de = $("qIni").value, ate = $("qFim").value, port = $("qPort").value;
+  if(!de || !ate) throw new Error("Informe o período de emissão.");
+  if(de > ate) throw new Error("A data inicial é maior que a final.");
+  store("parcelas_qini",de); store("parcelas_qfim",ate); store("parcelas_qport",port);
+  const q = new URLSearchParams({de, ate}); if(port) q.set("portador", port);
+  return {q, txt:`${port?`portador ${port}`:"todos os portadores"} · emissão ${de.split("-").reverse().join("/")} a ${ate.split("-").reverse().join("/")}`};
 }
 async function carregar(quiet){
   const b = base();
   if(!b){ setStatus("Informe o endereço do n8n.",true); return; }
   store("parcelas_base",b);
-  if(!quiet) setStatus("Buscando dados no n8n…");
+  let f; try{ f = filtroBanco(); }catch(e){ setStatus(e.message,true); return; }
+  if(!quiet) setStatus(`Buscando parcelas (${f.txt})…`);
+  $("btnLoad").disabled = true;
   try{
-    const [d] = await Promise.all([getJson(`${b}/${EP_LISTA}`), carregarPortadores()]);
-    setData(d,"webhook n8n",quiet);
+    if(!portadores.size) await carregarPortadores();
+    const r = await fetch(`${b}/${EP_LISTA}?${f.q}`);
+    let d = await r.json().catch(()=>null);
+    if(!r.ok) throw new Error((d && (d.mensagem || (d[0]&&d[0].mensagem))) || ("HTTP "+r.status));
+    if(!Array.isArray(d)) d = d.data || d.rows || [d];
+    d = d.map(x=>x && x.json ? x.json : x);
+    const cortado = d.length > LIMITE_LINHAS;
+    if(cortado) d = d.slice(0, LIMITE_LINHAS);
+    setData(d,"webhook n8n",true);
+    if(!quiet || cortado) setStatus(`${int(rows.length)} parcelas em ${int(notas.length)} notas · ${f.txt} · ${new Date().toLocaleString("pt-BR")}` +
+      (cortado ? ` · ATENÇÃO: o resultado passou de ${int(LIMITE_LINHAS)} parcelas e foi cortado; diminua o período ou escolha um portador.` : ""), cortado);
   }catch(e){
-    setStatus("Não foi possível ler o n8n ("+e.message+"). Confira se o n8n está rodando e se os workflows estão ativos.",true);
-  }
+    setStatus("Não foi possível buscar no n8n ("+e.message+"). Confira se o n8n está rodando e se os workflows estão ativos.",true);
+  }finally{ $("btnLoad").disabled = false; }
 }
 
 $("btnFile").onclick = ()=>$("file").click();
@@ -549,15 +576,15 @@ $("btnXlsx").onclick = ()=>{
   if(typeof XLSX==="undefined"){ setStatus("Não foi possível carregar o gerador de Excel (sem internet?).",true); return; }
   const ns = filtered().slice().sort((a,b)=>((a.emissao||0)-(b.emissao||0)) || a.nf.localeCompare(b.nf,"pt-BR",{numeric:true}));
   const dt = d => d ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : null;
-  const linhas = [["Nota","Série","Emissão","Cliente","Parcela","Complemento","Vencimento","Dias de prazo","Acima de 90 dias","Valor","Lançamento","Portador atribuído"]];
+  const linhas = [["Nota","Série","Emissão","Cliente","Parcela","Complemento","Vencimento","Dias de prazo","Acima de 90 dias","Valor","Lançamento","Portador atual","Portador atribuído"]];
   for(const n of ns) for(const p of n.parcelas)
-    linhas.push([isNaN(+n.nf)?n.nf:+n.nf, n.serie, dt(n.emissao), n.cliente, `${p.seq}/${p.tot}`, p.compl, dt(p.venc), p.dias, (p.dias!=null && p.dias>LIMITE)?"Sim":"Não", p.valor, p.id?+p.id:"", portDe(p)]);
+    linhas.push([isNaN(+n.nf)?n.nf:+n.nf, n.serie, dt(n.emissao), n.cliente, `${p.seq}/${p.tot}`, p.compl, dt(p.venc), p.dias, (p.dias!=null && p.dias>LIMITE)?"Sim":"Não", p.valor, p.id?+p.id:"", p.portAtual, portDe(p)]);
   const ws = XLSX.utils.aoa_to_sheet(linhas,{cellDates:true});
   for(let r=1;r<linhas.length;r++){
     for(const c of [2,6]){ const ref=XLSX.utils.encode_cell({r,c}); if(ws[ref]) ws[ref].z="dd/mm/yyyy"; }
     const v=XLSX.utils.encode_cell({r,c:9}); if(ws[v]) ws[v].z="#,##0.00";
   }
-  ws["!cols"] = [{wch:10},{wch:7},{wch:11},{wch:40},{wch:8},{wch:14},{wch:11},{wch:13},{wch:16},{wch:14},{wch:12},{wch:18}];
+  ws["!cols"] = [{wch:10},{wch:7},{wch:11},{wch:40},{wch:8},{wch:14},{wch:11},{wch:13},{wch:16},{wch:14},{wch:12},{wch:14},{wch:18}];
   ws["!autofilter"] = {ref: XLSX.utils.encode_range({s:{r:0,c:0},e:{r:linhas.length-1,c:linhas[0].length-1}})};
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Parcelas");
   XLSX.writeFile(wb, `parcelas_boleto_${new Date().toISOString().slice(0,10)}.xlsx`);
@@ -573,14 +600,18 @@ $("btnCsv").onclick = ()=>{
 };
 
 $("btnLoad").onclick = ()=>carregar();
-["fBusca","fIni","fFim","f90","fPort"].forEach(id=>$(id).addEventListener("input",()=>{page=0;render();}));
+["fBusca","f90","fPort"].forEach(id=>$(id).addEventListener("input",()=>{page=0;render();}));
 document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{
   const k = th.dataset.k; sortDir = (sortK===k) ? -sortDir : (k==="cliente"||k==="nf"?1:-1); sortK = k; render();
 });
 
 $("base").value = load("parcelas_base") || DEFAULT_BASE;
+{ const hoje = new Date(), ini = new Date(); ini.setDate(ini.getDate()-90);
+  $("qIni").value = load("parcelas_qini") || isoLocal(ini);
+  $("qFim").value = load("parcelas_qfim") || isoLocal(hoje); }
+$("qPort").addEventListener("keydown", e=>{ if(e.key==="Enter") carregar(); });
 render();
-carregar();
+carregarPortadores().then(()=>carregar());
 </script>
 </body>
 </html>
